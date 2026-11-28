@@ -1,10 +1,12 @@
 {
   "id": "solidcraft-gears",
   "name": "Gears",
-  "version": "0.1.1",
-  "description": "Involute spur gear generator: module, teeth, pressure angle, face width, bore and profile shift. Builds an editable sketch and features.",
+  "version": "0.7.0",
+  "description": "Involute spur and helical gears, sized by module or pitch diameter, with profile shift, root fillet and inset. Makes a finished gear, or only its outline sketch to extrude or sweep yourself. Select a gear to change it.",
   "capabilities": [
-    "commands@0.1"
+    "commands@0.1",
+    "dialog@0.1",
+    "storage@0.1"
   ],
   "runtime": {
     "module": "plugin.wasm",
@@ -12,91 +14,387 @@
       {
         "name": "make-gear",
         "effect": "edit",
+        "dialog_hook": true,
         "input_schema": {
+          "title": "Solid gear",
+          "description": "A finished spur or helical gear: the outline sketch swept up the axis (twisted for a helical gear) and an optional bore, as ordinary editable features. Select a gear first to change it",
           "type": "object",
           "required": [
-            "module",
-            "teeth",
-            "face_width",
-            "pressure_angle"
+            "teeth"
           ],
           "properties": {
+            "gear": {
+              "type": "array",
+              "title": "Gear to change",
+              "description": "A gear made with this command: its body, or a curve or profile of its sketch. The form fills in its settings and Run changes it in place. Leave empty for a new gear",
+              "maxItems": 1,
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "body",
+                  "profile",
+                  "sketch_curve"
+                ]
+              }
+            },
+            "size_by": {
+              "type": "string",
+              "title": "Size by",
+              "description": "Give the size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
+              "default": "module",
+              "oneOf": [
+                {
+                  "const": "module",
+                  "title": "Module"
+                },
+                {
+                  "const": "pitch_diameter",
+                  "title": "Pitch diameter"
+                }
+              ]
+            },
             "module": {
               "type": "number",
               "title": "Module",
-              "description": "Module m. Pitch diameter = module x teeth",
+              "description": "Module m; pitch diameter = m × teeth",
               "default": 2,
               "minimum": 0.1,
               "maximum": 100,
-              "unit": "mm"
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "module"
+              }
+            },
+            "pitch_diameter": {
+              "type": "number",
+              "title": "Pitch diameter",
+              "description": "Pitch diameter d; module = d / teeth",
+              "default": 40,
+              "minimum": 0.8,
+              "maximum": 20000,
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "pitch_diameter"
+              }
             },
             "teeth": {
               "type": "integer",
               "title": "Teeth",
-              "description": "Number of teeth",
+              "description": "Number of teeth, 8 to 200",
               "default": 20,
               "minimum": 8,
-              "maximum": 80
+              "maximum": 200
             },
             "face_width": {
               "type": "number",
               "title": "Face width",
-              "description": "Gear thickness",
+              "description": "Thickness of the gear; edit it later as <name>_face_width",
               "default": 10,
               "minimum": 0.1,
+              "maximum": 1000,
+              "unit": "mm"
+            },
+            "helix_angle": {
+              "type": "number",
+              "title": "Helix angle",
+              "description": "0 for a spur gear. Above 0 the sweep twists into a helical gear; mating gears need the same angle and opposite hands. Change it later, also to or from 0, as <name>_helix_angle",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 45,
+              "unit": "°"
+            },
+            "hand": {
+              "type": "string",
+              "title": "Hand",
+              "description": "Right: the teeth turn anticlockwise going up, like a right-hand thread. A mating helical gear has the other hand",
+              "default": "right",
+              "oneOf": [
+                {
+                  "const": "right",
+                  "title": "Right"
+                },
+                {
+                  "const": "left",
+                  "title": "Left"
+                }
+              ]
+            },
+            "bore_diameter": {
+              "type": "number",
+              "title": "Bore diameter",
+              "description": "Centre hole, 0 for none; edit it later as <name>_bore_r",
+              "default": 0,
+              "minimum": 0,
               "maximum": 1000,
               "unit": "mm"
             },
             "pressure_angle": {
               "type": "number",
               "title": "Pressure angle",
-              "description": "Pressure angle of the tooth flanks",
+              "description": "Pressure angle of the flanks, 10° to 30°; 20° is standard",
               "default": 20,
               "minimum": 10,
               "maximum": 30,
               "unit": "°"
             },
-            "bore_diameter": {
-              "type": "number",
-              "title": "Bore diameter",
-              "description": "Centre hole diameter, 0 for none",
-              "default": 0,
-              "minimum": 0,
-              "maximum": 1000,
-              "unit": "mm"
-            },
             "profile_shift": {
               "type": "number",
               "title": "Profile shift",
-              "description": "Profile shift coefficient x; outer diameter = module x (teeth + 2 + 2x)",
+              "description": "Profile shift coefficient x, −1 to 1. Positive makes stronger, wider-based teeth; outer diameter = m × (teeth + 2 + 2x)",
               "default": 0,
               "minimum": -1,
               "maximum": 1
+            },
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "description": "Letters, digits and _. Names the sketches '<name> profile' and '<name> path', the sweep, body and bore, and the parameters <name>_module, <name>_face_width, <name>_helix_angle and the rest. A new name makes a new gear",
+              "default": "gear"
+            },
+            "root_fillet_radius": {
+              "type": "number",
+              "title": "Root fillet radius",
+              "description": "Fillet between flank and root circle. Shows the standard 0.3 × module (less where the gap is narrow) until you type one; 0 also means standard",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 100,
+              "unit": "mm",
+              "x-solidcraft-section": "Root and fit"
+            },
+            "inset": {
+              "type": "number",
+              "title": "Inset",
+              "description": "Moves the whole outline inwards by this much, e.g. a clearance for 3D printing. The true outline stays as construction; edit the inset later as <name>_inset. At most 0.2 × module",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 20,
+              "unit": "mm"
+            },
+            "flank_tolerance": {
+              "type": "number",
+              "title": "Flank tolerance",
+              "description": "Largest distance between the flank arcs and the true involute. Larger means fewer arcs: lighter sketches, faster solids",
+              "default": 0.001,
+              "minimum": 1e-05,
+              "maximum": 0.05,
+              "unit": "mm"
             }
-          }
+          },
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "x-solidcraft-icon": "icons/gears.svg"
         },
         "slots": [
           {
             "kind": "menu",
-            "name": "Plugins"
+            "name": "Solid gear"
           }
+        ]
+      },
+      {
+        "name": "gear-outline",
+        "effect": "edit",
+        "dialog_hook": true,
+        "job": true,
+        "input_schema": {
+          "title": "Gear outline sketch",
+          "description": "Only the gear's outline sketch, to extrude or sweep yourself (e.g. helical or herringbone). Select an outline first to change it",
+          "type": "object",
+          "required": [
+            "teeth"
+          ],
+          "properties": {
+            "gear": {
+              "type": "array",
+              "title": "Gear to change",
+              "description": "An outline made with this command: a curve or profile of its sketch. The form fills in its settings and Run redraws it in place. Leave empty for a new outline",
+              "maxItems": 1,
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "profile",
+                  "sketch_curve"
+                ]
+              }
+            },
+            "size_by": {
+              "type": "string",
+              "title": "Size by",
+              "description": "Give the size as a module or as a pitch diameter; the other follows (module = pitch diameter / teeth)",
+              "default": "module",
+              "oneOf": [
+                {
+                  "const": "module",
+                  "title": "Module"
+                },
+                {
+                  "const": "pitch_diameter",
+                  "title": "Pitch diameter"
+                }
+              ]
+            },
+            "module": {
+              "type": "number",
+              "title": "Module",
+              "description": "Module m; pitch diameter = m × teeth",
+              "default": 2,
+              "minimum": 0.1,
+              "maximum": 100,
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "module"
+              }
+            },
+            "pitch_diameter": {
+              "type": "number",
+              "title": "Pitch diameter",
+              "description": "Pitch diameter d; module = d / teeth",
+              "default": 40,
+              "minimum": 0.8,
+              "maximum": 20000,
+              "unit": "mm",
+              "x-solidcraft-enabled-when": {
+                "field": "size_by",
+                "eq": "pitch_diameter"
+              }
+            },
+            "teeth": {
+              "type": "integer",
+              "title": "Teeth",
+              "description": "Number of teeth, 8 to 200",
+              "default": 20,
+              "minimum": 8,
+              "maximum": 200
+            },
+            "pressure_angle": {
+              "type": "number",
+              "title": "Pressure angle",
+              "description": "Pressure angle of the flanks, 10° to 30°; 20° is standard",
+              "default": 20,
+              "minimum": 10,
+              "maximum": 30,
+              "unit": "°"
+            },
+            "profile_shift": {
+              "type": "number",
+              "title": "Profile shift",
+              "description": "Profile shift coefficient x, −1 to 1. Positive makes stronger, wider-based teeth; outer diameter = m × (teeth + 2 + 2x)",
+              "default": 0,
+              "minimum": -1,
+              "maximum": 1
+            },
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "description": "Letters, digits and _. Names the sketch '<name> outline' and its parameters <name>_module, <name>_pitch_r and the rest. A new name makes a new outline",
+              "default": "gear"
+            },
+            "plane": {
+              "type": "string",
+              "title": "Plane",
+              "description": "Sketch plane for a new outline; an existing one keeps its plane",
+              "default": "XY",
+              "enum": [
+                "XY",
+                "XZ",
+                "YZ"
+              ]
+            },
+            "root_fillet_radius": {
+              "type": "number",
+              "title": "Root fillet radius",
+              "description": "Fillet between flank and root circle. Shows the standard 0.3 × module (less where the gap is narrow) until you type one; 0 also means standard",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 100,
+              "unit": "mm",
+              "x-solidcraft-section": "Root and fit"
+            },
+            "inset": {
+              "type": "number",
+              "title": "Inset",
+              "description": "Moves the whole outline inwards by this much, e.g. a clearance for 3D printing. The true outline stays as construction; edit the inset later as <name>_inset. At most 0.2 × module",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 20,
+              "unit": "mm"
+            },
+            "flank_tolerance": {
+              "type": "number",
+              "title": "Flank tolerance",
+              "description": "Largest distance between the flank arcs and the true involute. Larger means fewer arcs: lighter sketches, faster solids",
+              "default": 0.001,
+              "minimum": 1e-05,
+              "maximum": 0.05,
+              "unit": "mm"
+            }
+          },
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "x-solidcraft-icon": "icons/gear-outline.svg"
+        },
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Gear outline sketch"
+          }
+        ]
+      }
+    ],
+    "ribbon_groups": [
+      {
+        "label": "Gears",
+        "icon": "icons/gears.svg",
+        "entries": [
+          "make-gear",
+          "gear-outline"
         ]
       }
     ],
     "commands": [
       "solid.cylinder",
       "solid.extrude",
-      "solid.pattern.circular",
+      "solid.sweep",
       "sketch.create",
       "sketch.line",
       "sketch.arc.three_point",
-      "sketch.spline.fit_point",
-      "sketch.finish"
+      "sketch.finish",
+      "sketch.edit",
+      "sketch.inspect",
+      "sketch.delete",
+      "sketch.cancel",
+      "sketch.arc.center_point",
+      "sketch.circle.center",
+      "parameters.change",
+      "document.inspect",
+      "sketch.move",
+      "sketch.offset",
+      "sketch.construction",
+      "parameters.list",
+      "parameters.rename",
+      "parameters.delete",
+      "sketch.dimension",
+      "timeline.inspect",
+      "timeline.edit",
+      "timeline.rollback",
+      "timeline.suppress",
+      "storage.get",
+      "storage.patch",
+      "sketch.constraint.fix",
+      "sketch.constraint.equal",
+      "parameters.comment",
+      "sketch.constraint.collinear",
+      "sketch.constraint.coincident",
+      "sketch.constraint.horizontal_vertical"
     ],
     "limits": {
       "fuel": 200000000,
       "memory_mib": 64,
       "deadline_ms": 30000
-    }
+    },
+    "data_format": 1
   }
 }
